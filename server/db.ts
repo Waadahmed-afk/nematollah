@@ -1,17 +1,26 @@
 import { eq, sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/mysql2";
+import { drizzle } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
 import { InsertUser, users } from "../drizzle/schema";
-import { ENV } from './_core/env';
+import { ENV } from "./_core/env";
 
+let _client: ReturnType<typeof postgres> | null = null;
 let _db: ReturnType<typeof drizzle> | null = null;
 
-// Lazily create the drizzle instance so local tooling can run without a DB.
+/** Lazily create a small serverless-safe PostgreSQL pool. */
 export async function getDb() {
-  if (!_db && process.env.DATABASE_URL) {
+  if (!_db && ENV.databaseUrl) {
     try {
-      _db = drizzle(process.env.DATABASE_URL);
+      _client = postgres(ENV.databaseUrl, {
+        prepare: false,
+        max: 1,
+        connect_timeout: 10,
+        idle_timeout: 20,
+      });
+      _db = drizzle(_client);
     } catch (error) {
-      console.warn("[Database] Failed to connect:", error);
+      console.warn("[Database] Failed to initialize PostgreSQL:", error);
+      _client = null;
       _db = null;
     }
   }
@@ -30,10 +39,8 @@ export async function upsertUser(user: InsertUser): Promise<void> {
   }
 
   try {
-    const values: InsertUser = {
-      openId: user.openId,
-    };
-    const updateSet: Record<string, unknown> = {};
+    const values: InsertUser = { openId: user.openId };
+    const updateSet: Partial<InsertUser> = {};
 
     const textFields = ["name", "email", "loginMethod"] as const;
     type TextField = (typeof textFields)[number];
@@ -56,15 +63,15 @@ export async function upsertUser(user: InsertUser): Promise<void> {
       values.role = user.role;
       updateSet.role = user.role;
     } else if (user.openId === ENV.ownerOpenId) {
-      values.role = 'admin';
-      values.accountStatus = 'active';
-      updateSet.role = 'admin';
-      updateSet.accountStatus = 'active';
+      values.role = "admin";
+      values.accountStatus = "active";
+      updateSet.role = "admin";
+      updateSet.accountStatus = "active";
     }
 
     // First-time OAuth users need owner approval; do not silently activate staff.
     if (user.openId !== ENV.ownerOpenId) {
-      values.accountStatus = 'pending';
+      values.accountStatus = "pending";
     }
 
     if (!values.lastSignedIn) {
@@ -75,7 +82,8 @@ export async function upsertUser(user: InsertUser): Promise<void> {
       updateSet.lastSignedIn = new Date();
     }
 
-    await db.insert(users).values(values).onDuplicateKeyUpdate({
+    await db.insert(users).values(values).onConflictDoUpdate({
+      target: users.openId,
       set: updateSet,
     });
   } catch (error) {
@@ -92,7 +100,6 @@ export async function getUserByOpenId(openId: string) {
   }
 
   const result = await db.select().from(users).where(eq(users.openId, openId)).limit(1);
-
   return result.length > 0 ? result[0] : undefined;
 }
 
@@ -113,12 +120,17 @@ export async function verifyAuthenticationDatabase(): Promise<boolean> {
   if (!db) return false;
   try {
     await db.execute(sql`SELECT 1`);
-    // The account table and Phase 1 migration must also be available.
-    await db.select({ id: users.id, status: users.accountStatus, version: users.sessionVersion }).from(users).limit(1);
+    await db
+      .select({
+        id: users.id,
+        status: users.accountStatus,
+        version: users.sessionVersion,
+      })
+      .from(users)
+      .limit(1);
     return true;
   } catch (error) {
-    console.error("[Database] Authentication readiness check failed");
+    console.error("[Database] Authentication readiness check failed:", error);
     return false;
   }
 }
-
