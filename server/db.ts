@@ -16,6 +16,7 @@ export async function getDb() {
         max: 1,
         connect_timeout: 10,
         idle_timeout: 20,
+        ssl: "require",
       });
       _db = drizzle(_client);
     } catch (error) {
