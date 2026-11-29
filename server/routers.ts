@@ -76,7 +76,7 @@ export const appRouter = router({
           passwordHash, loginMethod: "password", role: "staff", accountStatus: "pending",
         });
       } catch (error) {
-        const duplicate = error instanceof Error && /ER_DUP_ENTRY|Duplicate entry/i.test(error.message);
+        const duplicate = typeof error === "object" && error !== null && "code" in error && error.code === "23505";
         if (duplicate) throw new TRPCError({ code: "CONFLICT", message: "An account with this email already exists." });
         throw error;
       }
